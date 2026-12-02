@@ -22,7 +22,7 @@ import { mapRecordsToHeader, headerKey, toIsoDate } from './lib/tradeRowSchema';
 import { PORTFOLIOS, portfolioByUcc, portfolioById, sheetIdForId, DEFAULT_PORTFOLIO_ID } from './lib/portfolios';
 import SecurityConfirmModal, { ConfirmSecurity } from './components/SecurityConfirmModal';
 import { toast, confirmDialog } from './components/ui/overlay';
-import { formatDMY, isoDateColumns } from './lib/dates';
+import { formatDMY, parseDMY, isoDateColumns } from './lib/dates';
 import { useVirtualRows } from './components/ui/useVirtualRows';
 import CubeLoader from './components/ui/CubeLoader';
 import ThemeToggle from './components/ui/ThemeToggle';
@@ -127,6 +127,17 @@ const SummaryCard = ({
     </p>
   </div>
 );
+
+/** Every distinct trade date in a parsed upload, dd/mm/yyyy, oldest first. Unparseable dates
+ *  are skipped rather than shown raw - a chip reading "Invalid Date" is worse than one fewer. */
+const distinctTradeDates = (trades: { tradeDate?: string }[]): string[] => {
+  const seen = new Map<string, number>();
+  for (const t of trades) {
+    const p = parseDMY(t.tradeDate);
+    if (p) seen.set(formatDMY(t.tradeDate), Date.UTC(p.y, p.m - 1, p.d));
+  }
+  return [...seen.entries()].sort((a, b) => a[1] - b[1]).map(([d]) => d);
+};
 
 const MAX_FILES = 31;
 
@@ -3012,31 +3023,49 @@ export default function App() {
                         )}
                       </div>
                     )}
-                    {data.tradeDate && (
+                    {(() => {
+                      // A bulk upload spans several trade dates, and `data.tradeDate` is only the
+                      // LAST file's - it read "02 Sep 2026" under a 02/09 -> 24/09 range. Every
+                      // distinct date the trades carry is shown instead, one chip each, oldest first.
+                      const dates = distinctTradeDates(data.trades);
+                      if (dates.length > 1) return (
+                        <div className="bg-[#0f172a] text-white rounded-[12px] px-5 py-4 flex flex-col justify-center min-w-[170px] shadow-[0_4px_20px_rgba(15,23,42,0.15)] border border-slate-800 relative overflow-hidden w-full sm:w-auto text-center sm:text-right">
+                          <div className="absolute inset-x-0 top-0 h-px bg-slate-600 opacity-40"></div>
+                          <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 mb-0.5 leading-none">Trade Dates &middot; {dates.length}</span>
+                          <div className="flex flex-wrap gap-1.5 justify-center sm:justify-end mt-2 max-w-[360px] max-h-[112px] overflow-y-auto">
+                            {dates.map(d => (
+                              <span key={d} className="rounded-md border border-slate-700 bg-white/5 px-2 py-1 text-[11px] font-bold tabular-nums text-white leading-none whitespace-nowrap">{d}</span>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                      if (!data.tradeDate) return null;
+                      return (
                       <div className="bg-[#0f172a] text-white rounded-[12px] px-6 py-5 flex flex-col justify-center min-w-[170px] shadow-[0_4px_20px_rgba(15,23,42,0.15)] border border-slate-800 hover:shadow-2xl transition-all relative overflow-hidden w-full sm:w-auto text-center sm:text-right">
-                        {/* Subtle highlight in the date card */}
-                        <div className="absolute inset-x-0 top-0 h-px bg-slate-600 opacity-40"></div>
-                        <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 mb-0.5 leading-none">Trade Date</span>
-                        <span className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-none mt-1">{(() => {
-                          const parts = data.tradeDate.split(/[-/]/);
-                          if (parts.length === 3) {
-                            const isMonthNum = !isNaN(Number(parts[1]));
-                            if (isMonthNum) {
-                              const d = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
-                              if (!isNaN(d.getTime())) {
-                                const day = d.getDate().toString().padStart(2, '0');
-                                const month = d.toLocaleString('en-US', { month: 'short' });
-                                const year = d.getFullYear();
-                                return `${day} ${month} ${year}`;
+                          {/* Subtle highlight in the date card */}
+                          <div className="absolute inset-x-0 top-0 h-px bg-slate-600 opacity-40"></div>
+                          <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 mb-0.5 leading-none">Trade Date</span>
+                          <span className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-none mt-1">{(() => {
+                            const parts = data.tradeDate.split(/[-/]/);
+                            if (parts.length === 3) {
+                              const isMonthNum = !isNaN(Number(parts[1]));
+                              if (isMonthNum) {
+                                const d = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
+                                if (!isNaN(d.getTime())) {
+                                  const day = d.getDate().toString().padStart(2, '0');
+                                  const month = d.toLocaleString('en-US', { month: 'short' });
+                                  const year = d.getFullYear();
+                                  return `${day} ${month} ${year}`;
+                                }
+                              } else {
+                                return data.tradeDate;
                               }
-                            } else {
-                              return data.tradeDate;
                             }
-                          }
-                          return data.tradeDate;
-                        })()}</span>
-                      </div>
-                    )}
+                            return data.tradeDate;
+                          })()}</span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
