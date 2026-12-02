@@ -5,7 +5,7 @@ import { computeHoldingsAsOf, HistoricalHolding, type DeferredTransfer } from '.
 import { PORTFOLIOS, Portfolio } from '../lib/portfolios';
 import { normName, loadScripMaster, lookupScrip, classOfEntryAsOf, ScripMaster, SCRIP_MASTER_SPREADSHEET_ID } from '../lib/scripMaster';
 import { ASSET_CLASSES, ASSET_CLASS_IDS, AssetClassId } from '../lib/privateEquities';
-import { formatDMY, formatDMMMY, isDateHeader, isDateInputSane, DATE_INPUT_MIN } from '../lib/dates';
+import { formatDMY, formatDMMMY, isDateHeader, isDateInputSane, DATE_INPUT_MIN, isoDateColumns } from '../lib/dates';
 import { loadOpeningHoldings } from '../lib/openingHoldings';
 import { useVirtualRows } from './ui/useVirtualRows';
 import ExportMenu from './ExportMenu';
@@ -632,8 +632,15 @@ export default function Reports({ focus = null, onClearFocus }: { focus?: StockF
   }, [focus]);
 
   const readTab = async (sheetId: string, range: string): Promise<any[][]> => {
-    const res = await (gapi.client as any).sheets.spreadsheets.values.get({ spreadsheetId: sheetId, range });
-    return (res?.result?.values || []) as any[][];
+    // STORED values, not displayed text. A date displayed under a US-format locale reads
+    // `10/9/2026`, which `parseCellDate` takes day-first - so the period filter put a 9-Oct trade
+    // on 10-Sep (T059, 02-Dec-2026). Date columns come back as ISO; numbers stay numbers and are
+    // formatted per column type by `formatCell`, exactly as a typed-in figure already was.
+    const res = await (gapi.client as any).sheets.spreadsheets.values.get({
+      spreadsheetId: sheetId, range,
+      valueRenderOption: 'UNFORMATTED_VALUE', dateTimeRenderOption: 'SERIAL_NUMBER',
+    });
+    return isoDateColumns((res?.result?.values || []) as any[][]);
   };
 
   const generate = async () => {

@@ -75,6 +75,48 @@ export const processFile = async (
 };
 
 /**
+ * What makes two parsed files the SAME contract note: broker, account, date, and every trade
+ * with its quantity, price, turnover and charges, plus the note's own printed totals. Order
+ * of trades does not matter.
+ *
+ * Used to refuse a note that appears TWICE IN ONE UPLOAD (the same file picked twice, or saved
+ * twice as "note.html" and "note (1).html"). The import's duplicate check compares against rows
+ * ALREADY on True Entry and deliberately keeps repeated rows within a batch - two identical
+ * fills on one day are real - so a doubled file inside one batch had no guard at all and was
+ * written twice. Content, not the file name, is the identity: a renamed copy is still a copy.
+ * Two genuinely different notes agreeing on every one of these figures is not a real shape.
+ */
+export const noteSignature = (r: ContractNoteResult): string => {
+  const f2 = (n: any) => (Number(n) || 0).toFixed(2);
+  const trades = (r.trades || []).map(t => [
+    t.tradeDate || "", t.transactionType || "", (t.isin || "").trim().toUpperCase(),
+    (t.securityName || "").trim().toUpperCase(), t.quantity, (Number(t.avgPrice) || 0).toFixed(6),
+    f2(t.turnover), f2(t.totalExpensesInclSTT),
+  ].join("|")).sort();
+  const s = r.summary || ({} as Summary);
+  return [r.brokerName || "", (r.ucc || "").trim().toUpperCase(), r.tradeDate || "",
+    f2(s.payinObligation), f2(s.stt), f2(s.netSettlement), ...trades].join("|~|");
+};
+
+/**
+ * Keep the first of any notes that share a `noteSignature`; report the rest by name. A result
+ * with no trades is never treated as a duplicate - there is nothing in it to double.
+ */
+export const dropRepeatedNotes = <T extends { name: string; res: ContractNoteResult }>(items: T[]): { kept: T[]; repeated: { name: string; sameAs: string }[] } => {
+  const seen = new Map<string, string>();
+  const kept: T[] = [];
+  const repeated: { name: string; sameAs: string }[] = [];
+  for (const it of items) {
+    const sig = it.res.trades?.length ? noteSignature(it.res) : "";
+    const first = sig ? seen.get(sig) : undefined;
+    if (first !== undefined) { repeated.push({ name: it.name, sameAs: first }); continue; }
+    if (sig) seen.set(sig, it.name);
+    kept.push(it);
+  }
+  return { kept, repeated };
+};
+
+/**
  * Aggregates a multi-file collection score and trades trace into a consolidated result.
  */
 export const mergeResults = (results: ContractNoteResult[]): ContractNoteResult => {

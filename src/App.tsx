@@ -22,7 +22,7 @@ import { mapRecordsToHeader, headerKey, toIsoDate } from './lib/tradeRowSchema';
 import { PORTFOLIOS, portfolioByUcc, portfolioById, sheetIdForId, DEFAULT_PORTFOLIO_ID } from './lib/portfolios';
 import SecurityConfirmModal, { ConfirmSecurity } from './components/SecurityConfirmModal';
 import { toast, confirmDialog } from './components/ui/overlay';
-import { formatDMY } from './lib/dates';
+import { formatDMY, isoDateColumns } from './lib/dates';
 import { useVirtualRows } from './components/ui/useVirtualRows';
 import CubeLoader from './components/ui/CubeLoader';
 import ThemeToggle from './components/ui/ThemeToggle';
@@ -32,7 +32,7 @@ import ShortcutHelp from './components/ui/ShortcutHelp';
 import {
   installShortcuts, emitShortcut, ShortcutAction, HOLDINGS_SEARCH_ID,
 } from './lib/shortcuts';
-import { processFile, mergeResults } from './lib/parsers';
+import { processFile, mergeResults, dropRepeatedNotes } from './lib/parsers';
 import { BrokerId } from './lib/brokers/types';
 import sessionVaultSvg from './assets/session-vault.svg?url';
 import Dashboard from './components/Dashboard';
@@ -501,10 +501,16 @@ export default function App() {
       // is consumed and skipped.
       const remaining = new Map<string, number>();
       try {
+        // STORED values, never displayed text. Displayed, a date is whatever the sheet's LOCALE
+        // prints: on a US-format sheet 9-Oct-2026 reads back as "10/9/2026", `toIsoDate` takes
+        // that day-first as 10-Sep, and NO existing row can ever match - so every re-upload wrote
+        // every trade twice (T059, 02-Dec-2026). A currency-formatted price ("₹514.00") failed the
+        // same way. `isoDateColumns` turns the date serials into ISO; numbers stay numbers.
         const existingRes = await (gapi.client as any).sheets.spreadsheets.values.get({
           spreadsheetId, range: "True Entry!A:T",
+          valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "SERIAL_NUMBER",
         });
-        const exRows: any[][] = existingRes?.result?.values || [];
+        const exRows: any[][] = isoDateColumns(existingRes?.result?.values || []);
         if (exRows.length > 1) {
           const eh = exRows[0].map((h: any) => (h || "").toString().trim());
           const ci = (n: string, fb: number) => { const i = eh.indexOf(n); return i >= 0 ? i : fb; };
@@ -1271,12 +1277,12 @@ export default function App() {
     setFileCount({ total: fileArray.length, processed: 0 });
 
     try {
-      const results: ContractNoteResult[] = [];
+      const parsedFiles: { name: string; res: ContractNoteResult }[] = [];
       for (let i = 0; i < Math.min(fileArray.length, MAX_FILES); i++) {
         const file = fileArray[i];
         try {
           let res = await processFile(file, password || pdfPassword, broker);
-          if (res) results.push(res);
+          if (res) parsedFiles.push({ name: file.name, res });
         } catch (err: any) {
           if (err.message === "PDF_PASSWORD_REQUIRED") {
             setIsPasswordRequired(true);
@@ -1286,6 +1292,17 @@ export default function App() {
           throw err;
         }
         setFileCount(prev => ({ ...prev, processed: i + 1 }));
+      }
+
+      // The same note twice in ONE upload is dropped here, and named. The import's duplicate
+      // check only compares against rows already on the sheet (and keeps repeats within a batch,
+      // since two identical same-day fills are real), so nothing downstream would catch it.
+      const { kept, repeated } = dropRepeatedNotes(parsedFiles);
+      const results: ContractNoteResult[] = kept.map(k => k.res);
+      if (repeated.length) {
+        setUploadedNoteNames(kept.map(k => k.name));
+        toast.info(`Skipped ${repeated.length} repeated note${repeated.length > 1 ? 's' : ''} - same trades as another file in this upload: `
+          + repeated.map(r => `${r.name} (= ${r.sameAs})`).join(', '), { duration: 10000 });
       }
 
       if (results.length === 0) {
@@ -2053,10 +2070,10 @@ export default function App() {
               className="fixed left-0 top-0 h-full w-64 bg-slate-900/80 backdrop-blur-xl text-slate-100 shadow-2xl z-[85] border-r border-slate-700/50 flex flex-col justify-between"
             >
               <div>
-                <div className="p-6 border-b border-slate-800 flex items-center justify-between">
+                <div className="h-16 px-6 border-b border-slate-800 flex items-center justify-between">
                   <div className="flex items-center gap-2.5">
-                    <div className="bg-indigo-600 text-white p-2 rounded-xl">
-                      <Briefcase className="w-5 h-5 text-indigo-200" />
+                    <div className="bg-indigo-600 text-white p-1.5 rounded-lg">
+                      <Briefcase className="w-4 h-4 text-indigo-200" />
                     </div>
                     <div>
                       <span className="font-extrabold text-xs tracking-wider uppercase tracking-tight block text-white">Backoffice</span>

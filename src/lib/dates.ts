@@ -121,6 +121,44 @@ export const isDateHeader = (header: string): boolean =>
   /\bdate\b|^date$/i.test((header || "").trim());
 
 /**
+ * A cell read with `UNFORMATTED_VALUE` + `SERIAL_NUMBER`, as ISO `yyyy-mm-dd` when it is a date
+ * serial, and as trimmed text otherwise (a date typed as TEXT stays as typed).
+ *
+ * Why it exists: a date read as DISPLAYED text is whatever the sheet's LOCALE prints. On a sheet
+ * set to US format, 9-Oct-2026 displays as `10/9/2026`, and every day-first parser in this app
+ * reads that back as 10-Sep. The import's duplicate check did exactly that on T059 (reported
+ * 02-Dec-2026): no existing row could ever match, so a re-upload wrote every trade a second
+ * time. The serial is the date itself, independent of any locale.
+ *
+ * `Math.floor`, not the round `fromSerial` does: a date-time serial's fraction is the time of
+ * day, and rounding 18:00 up would move the trade to the next date.
+ */
+export function sheetDateToIso(v: any): string {
+  if (typeof v === "number" && isFinite(v)) {
+    const p = parseDMY(Math.floor(v));
+    return p ? `${p.y}-${pad(p.m)}-${pad(p.d)}` : String(v);
+  }
+  return (v ?? "").toString().trim();
+}
+
+/**
+ * `sheetDateToIso` applied to every DATE-headed column of a grid read with `UNFORMATTED_VALUE` +
+ * `SERIAL_NUMBER` (row 0 is the header). Every other cell is left exactly as read, so numbers
+ * stay numbers. Returns a new grid; the input is not mutated.
+ */
+export function isoDateColumns(rows: any[][]): any[][] {
+  if (!rows.length) return rows;
+  const cols = (rows[0] || []).map((h: any, i: number) => (isDateHeader((h ?? "").toString()) ? i : -1)).filter((i: number) => i >= 0);
+  if (!cols.length) return rows;
+  return rows.map((r, ri) => {
+    if (ri === 0 || !r) return r;
+    const c = [...r];
+    for (const i of cols) if (typeof c[i] === "number") c[i] = sheetDateToIso(c[i]);
+    return c;
+  });
+}
+
+/**
  * The `value` for a controlled `<input type="date">` that shows a DEFAULT until the user
  * sets its own date.
  *

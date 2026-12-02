@@ -34,7 +34,7 @@ import { useRowNav } from '../lib/rowNav';
 import { onShortcut, HOLDINGS_SEARCH_ID } from '../lib/shortcuts';
 import { ledgerSide, isSplitType, isTransferType, isTransferLeg, solveQtyPriceAmount, isFreeShareType, parseRatio, formatRatio, freeSharesFor, FreeShareRatio, colA1 } from '../lib/tradeRowSchema';
 import { TransferHoldingModal } from './TransferHoldingModal';
-import { formatDMY, formatDMYTime, isDateInputSane, DATE_INPUT_MIN, DATE_INPUT_MAX } from '../lib/dates';
+import { formatDMY, formatDMYTime, isDateInputSane, DATE_INPUT_MIN, DATE_INPUT_MAX, isoDateColumns } from '../lib/dates';
 import ScripReviewModal from './ScripReviewModal';
 import AddTradeModal from './AddTradeModal';
 import StockOpeningImportModal from './StockOpeningImportModal';
@@ -1531,9 +1531,15 @@ export default function Holdings({
       const response = await (gapi.client as any).sheets.spreadsheets.values.get({
         spreadsheetId: spreadsheetId,
         range: `True Entry!A:Z`,   // wide enough to include the (auto-appended) Notes column past Import ID
+        // STORED values, not displayed text: a date displayed under a US-format locale reads
+        // `10/9/2026` and was shown here as 10-Sep for a 9-Oct trade (T059, 02-Dec-2026), which
+        // also ran the balance column in the wrong order. `isoDateColumns` gives every date
+        // column - Trade Date, Transfer Date - as ISO, which is also what the Edit popup's date
+        // input needs and what a saved row writes back. Numbers stay numbers.
+        valueRenderOption: 'UNFORMATTED_VALUE', dateTimeRenderOption: 'SERIAL_NUMBER',
       });
 
-      const rows = response?.result?.values || [];
+      const rows = isoDateColumns(response?.result?.values || []);
       const parsed: Transaction[] = [];
 
       // Resolve the selected holding to its canonical scrip key ONCE, then match every
