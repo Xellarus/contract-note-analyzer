@@ -11,6 +11,53 @@ import {
   extractIsin
 } from './utils';
 
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+/**
+ * Split a note-level total across trades in proportion to `weights`, rounded to paise, with the
+ * rounding residual put on the heaviest-weighted trade so the parts add back to the printed
+ * total exactly. `null` when there is no positive weight to split by.
+ */
+export function allocateByWeights(total: number, weights: number[]): number[] | null {
+  const w = weights.map(x => (x > 0 ? x : 0));
+  const W = w.reduce((a, b) => a + b, 0);
+  if (!(W > 0)) return null;
+  const vals = w.map(x => r2((total * x) / W));
+  const residual = r2(total - vals.reduce((a, b) => a + b, 0));
+  if (residual !== 0) {
+    let k = 0;
+    w.forEach((x, i) => { if (x > w[k]) k = i; });
+    vals[k] = r2(vals[k] + residual);
+  }
+  return vals;
+}
+
+/**
+ * Which per-trade figure Annexure A's brokerage column is, decided by the NOTE'S OWN TOTAL.
+ *
+ * Reported 02-Dec-2026 on NJW724 (16-Apr-2026): the note charged Rs 20.00 on one LIQUIDCASE buy,
+ * Rs 3.41 on one sell and nothing on MACPOWER or SWANDEF, but every trade was given a TURNOVER
+ * share of the Rs 23.41 total - MACPOWER Rs 11.47 of brokerage it was never charged. The column
+ * was read all along (into a field nothing used) and READ AS PER-SHARE, while on this format it
+ * is the trade's brokerage in RUPEES: 6000 @ "20.0000" ties to the note, 6000 x 20 does not.
+ *
+ * So the reading is TESTED, never assumed: `amount` if the cells add to the printed total,
+ * `per-unit` if qty x cell does (an older layout printed "Brokerage per Unit"), and neither -
+ * e.g. every cell 0.0000 under a printed Rs 0.01 - keeps the turnover split. Either way the
+ * printed total stays the anchor; this only decides how it is SHARED.
+ */
+export function brokerageWeights(
+  trades: { brokAmt?: number; brokUnitAmt?: number }[], noteTotal: number,
+): { weights: number[] | null; basis: "amount" | "per-unit" | "turnover" } {
+  const tol = Math.max(0.05, 0.005 * Math.abs(noteTotal));
+  const amt = trades.map(t => t.brokAmt || 0);
+  const unit = trades.map(t => t.brokUnitAmt || 0);
+  const A = amt.reduce((a, b) => a + b, 0), U = unit.reduce((a, b) => a + b, 0);
+  if (A > 0 && Math.abs(A - noteTotal) <= tol) return { weights: amt, basis: "amount" };
+  if (U > 0 && Math.abs(U - noteTotal) <= tol) return { weights: unit, basis: "per-unit" };
+  return { weights: null, basis: "turnover" };
+}
+
 export class ZerodhaBrokerStrategy implements BrokerStrategy {
   id = 'zerodha';
   name = 'Zerodha';
@@ -144,7 +191,7 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
             if (side && qty > 0) {
               const price = parseNumber(cells[colMap.price]?.textContent);
               const brok = colMap.brokerage !== -1 ? parseNumber(cells[colMap.brokerage]?.textContent) : 0;
-              rawTrades.push({ securityName: name, isin: isin, quantity: qty, price, brokeragePerShare: brok, type: side, contextText: cells.map(c => c.textContent).join(" ") });
+              rawTrades.push({ securityName: name, isin: isin, quantity: qty, price, brokAmt: brok, brokUnitAmt: qty * brok, type: side, contextText: cells.map(c => c.textContent).join(" ") });
             }
           }
         }
@@ -159,6 +206,10 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
       const last = merged[merged.length - 1];
       if (last && last.securityName === t.securityName && last.type === t.type && Math.abs(last.price - t.price) < 0.001) {
           last.quantity += t.quantity;
+          // The brokerage cell rides along: it is a per-FILL figure, so a merged fill that
+          // kept only the first one's would under-state the trade's brokerage.
+          last.brokAmt = (last.brokAmt || 0) + (t.brokAmt || 0);
+          last.brokUnitAmt = (last.brokUnitAmt || 0) + (t.brokUnitAmt || 0);
           last.contextText = (last.contextText || "") + " " + (t.contextText || "");
       } else {
           merged.push({ ...t });
@@ -244,7 +295,7 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
           const price = parseNumber(tokens[sideIdx + 4]);
           
           if (qty > 0 && price > 0) {
-            rawTrades.push({ securityName: security, isin: isin, quantity: qty, price, brokeragePerShare: brok, type: side, contextText: line });
+            rawTrades.push({ securityName: security, isin: isin, quantity: qty, price, brokAmt: brok, brokUnitAmt: qty * brok, type: side, contextText: line });
           }
           continue;
         }
@@ -258,6 +309,10 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
       const last = merged[merged.length - 1];
       if (last && last.securityName === t.securityName && last.type === t.type && Math.abs(last.price - t.price) < 0.001) {
           last.quantity += t.quantity;
+          // The brokerage cell rides along: it is a per-FILL figure, so a merged fill that
+          // kept only the first one's would under-state the trade's brokerage.
+          last.brokAmt = (last.brokAmt || 0) + (t.brokAmt || 0);
+          last.brokUnitAmt = (last.brokUnitAmt || 0) + (t.brokUnitAmt || 0);
           last.contextText = (last.contextText || "") + " " + (t.contextText || "");
       } else {
           merged.push({ ...t });
@@ -392,7 +447,13 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
         .replace(/\[\d+\]/g, ' ')
         .trim();
 
-      const matches = cleanedLine.match(/\(?\d{1,3}(?:,\d{3,})*(?:\.\d+)?\)?|\d+(?:\.\d+)?/g);
+      // ANY run of digits, optionally comma-grouped (Western or Indian), optionally bracketed.
+      // It was `\d{1,3}(?:,\d{3,})*…`, which needs a comma to continue past three digits - and
+      // Zerodha prints these figures with NO separator, so `(4278.30)` split into `(427` + `8.30)`
+      // and `59327.40` into `593` + `27.40`. Every note's pay-in check failed on it (open since
+      // 20-Aug-2026, root-caused 02-Dec-2026), and an STT of 1,000+ was read as its first three
+      // digits. `1,23,456.00` failed too: Indian grouping has two-digit groups.
+      const matches = cleanedLine.match(/\(?\d+(?:,\d+)*(?:\.\d+)?\)?/g);
       if (!matches) continue;
 
       const candidates = matches.map(m => m.trim()).filter(m => {
@@ -502,10 +563,10 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
       typeMap.forEach((items, type) => {
         const totalQty = items.reduce((sum: number, x: any) => sum + x.quantity, 0);
         const totalTurnover = items.reduce((sum: number, x: any) => sum + (x.quantity * x.price), 0);
-        const totalBrokerage = items.reduce((sum: number, x: any) => sum + (x.quantity * (x.brokeragePerShare || 0)), 0);
-        
+        const brokAmt = items.reduce((sum: number, x: any) => sum + (x.brokAmt || 0), 0);
+        const brokUnitAmt = items.reduce((sum: number, x: any) => sum + (x.brokUnitAmt || 0), 0);
+
         const avgPrice = totalQty > 0 ? (totalTurnover / totalQty) : 0;
-        const avgBrokerage = totalQty > 0 ? (totalBrokerage / totalQty) : 0;
         
         const mergedContext = items.map((x: any) => x.contextText || "").join(" ");
         const isin = items[0]?.isin || "";
@@ -516,7 +577,8 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
           type: type,
           quantity: totalQty,
           price: avgPrice,
-          brokeragePerShare: avgBrokerage,
+          brokAmt,
+          brokUnitAmt,
           contextText: mergedContext
         });
       });
@@ -573,6 +635,9 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
       summary.stt || 0
     );
 
+    const brokBasis = brokerageWeights(tradesToProcess, summary.taxableValue);
+    const brokArr = brokBasis.weights ? allocateByWeights(summary.taxableValue, brokBasis.weights) : null;
+
     const trades: Trade[] = tradesToProcess.map((t, idx) => {
       const isLast = idx === numTrades - 1;
       const s = securityStats.get(t.securityName);
@@ -617,7 +682,9 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
         return val;
       };
 
-      const brokerage = allocateExpense(summary.taxableValue, 'brokerage', ratio);
+      // The note's OWN per-trade brokerage when Annexure A carries one that ties to the
+      // printed total; the turnover split only when it does not (see brokerageWeights).
+      const brokerage = brokArr ? brokArr[idx] : allocateExpense(summary.taxableValue, 'brokerage', ratio);
       
       const tradeType = isIntraday ? "Intraday" : "Delivery";
       // STT pre-allocated across all trades from the note's printed total (see ./stt).
@@ -662,6 +729,21 @@ export class ZerodhaBrokerStrategy implements BrokerStrategy {
           totalExpensesExclSTT: rt(totalExclSTT)
       };
     });
+
+    // GST is 18% of brokerage + exchange charges + SEBI fees (+ clearing) - the note says so on
+    // its own IGST line - so each trade's share follows ITS OWN base, not its turnover. A
+    // turnover split hands brokerage-free trades the GST on someone else's brokerage. Anchored
+    // to the note's printed totals exactly as before; only the split moves.
+    const tradeGstBase = trades.map(t => t.brokerage + t.etc + t.sebiFees + t.clearingCharges);
+    for (const key of ["gst", "cgst", "sgst", "igst"] as const) {
+      const arr = allocateByWeights(summary[key] || 0, tradeGstBase);
+      if (arr) trades.forEach((t, i) => { t[key] = arr[i]; });
+    }
+    for (const t of trades) {
+      const excl = t.brokerage + t.etc + t.sebiFees + t.clearingCharges + t.stampDuty + t.ipf + t.gst;
+      t.totalExpensesExclSTT = rt(excl);
+      t.totalExpensesInclSTT = rt(excl + t.stt);
+    }
 
     const brokerName = "zerodha";
     const reconciliation = calculateReconciliation(summary, trades);
