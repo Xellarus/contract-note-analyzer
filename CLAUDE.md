@@ -2377,8 +2377,10 @@ brokerage).
 **THE FORMULA VIEW IS A SEPARATE TAB, AND IT NEVER TOUCHES THE FILED ONE** (15-Oct-2026, asked
 as *"dont integrate this in our main capital gain sheet rather for now add an option where we
 click on the button and then it makes another tab where the sheet is formula derived where
-possible"*). The indigo Sigma button beside the FY dropdown writes `<tab> (Formula)` for every
-capital-gains tab. `src/lib/trxFormulaGrid.ts` is a PURE builder (no `gapi`, imports nothing);
+possible"*). The **Formula-based calc** option of the portfolio card's Capital Gains menu (a Google Sheets
+mark beside the FY dropdown; its other option, **App-based calc**, runs the register itself -
+one button since 30-Dec-2026, was two) writes `<tab> (Formula)` for every capital-gains tab.
+The menu is portalled to `<body>` at viewport coordinates because the card is `overflow-hidden`. `src/lib/trxFormulaGrid.ts` is a PURE builder (no `gapi`, imports nothing);
 `trxFormulaView.ts` is the writer.
 
 **The per-sale P/L cannot be a formula on the filed layout, and that is the whole design.** A sale

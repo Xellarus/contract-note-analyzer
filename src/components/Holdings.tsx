@@ -295,6 +295,24 @@ const ScreenerLogo = ({ size = 18 }: { size?: number }) => (
   </svg>
 );
 
+/**
+ * Google Sheets' mark, drawn inline so it looks native rather than like a borrowed icon. Fixed
+ * brand colours on purpose: the theme layers repaint Tailwind CLASS NAMES only, so these fills are
+ * untouched in both themes - which is what a brand mark should do.
+ */
+const SheetsLogo = ({ className = '' }: { className?: string }) => (
+  <svg viewBox="0 0 48 66" width="11" height="15" aria-hidden="true" className={className}>
+    <path d="M29 0H5a5 5 0 0 0-5 5v56a5 5 0 0 0 5 5h38a5 5 0 0 0 5-5V19z" fill="#0F9D58" />
+    <path d="M29 0v14a5 5 0 0 0 5 5h14z" fill="#87CEAC" />
+    <path d="M29 19l19 19V19z" fill="#0C7A43" opacity="0.35" />
+    <rect x="11" y="31" width="26" height="23" rx="1.5" fill="#F1F1F1" />
+    <rect x="22.25" y="31" width="1.5" height="23" fill="#0F9D58" />
+    <rect x="11" y="36.75" width="26" height="1.5" fill="#0F9D58" />
+    <rect x="11" y="42.25" width="26" height="1.5" fill="#0F9D58" />
+    <rect x="11" y="47.75" width="26" height="1.5" fill="#0F9D58" />
+  </svg>
+);
+
 export default function Holdings({
   holdings, 
   setHoldings, 
@@ -627,6 +645,45 @@ export default function Holdings({
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
   }, [sheetMenuOpen]);
   useEffect(() => { setSheetMenuOpen(false); }, [activePortfolio]);
+  // The Capital Gains menu on a portfolio CARD: one button, two runs - the filed register
+  // ("App-based calc") and its formula twin ("Formula-based calc"). Positioned in VIEWPORT
+  // coordinates and portalled to <body>, because the card is `overflow-hidden` (it clips its own
+  // rounded corners) and the next card in the grid paints over anything that spills out of it.
+  // Opens upward when there is no room below. Closes on an outside click, Escape, scroll or resize
+  // - a fixed menu left open while the page scrolls would float away from its button.
+  const [cgMenu, setCgMenu] = useState<{ pid: string; left: number; top?: number; bottom?: number } | null>(null);
+  const cgMenuRef = useRef<HTMLDivElement>(null);
+  const openCgMenu = (pid: string, btn: HTMLElement) => {
+    if (cgMenu?.pid === pid) { setCgMenu(null); return; }
+    const r = btn.getBoundingClientRect();
+    const MENU_H = 120, MENU_W = 272;
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - MENU_W - 8));
+    setCgMenu(window.innerHeight - r.bottom < MENU_H + 12
+      ? { pid, left, bottom: window.innerHeight - r.top + 6 }
+      : { pid, left, top: r.bottom + 6 });
+  };
+  useEffect(() => {
+    if (!cgMenu) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Element;
+      if (cgMenuRef.current?.contains(t) || t.closest?.('[data-cg-menu-trigger]')) return;
+      setCgMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCgMenu(null); };
+    const close = () => setCgMenu(null);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    // Keyboard users land on the first option, as a native menu would put them.
+    cgMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [cgMenu]);
   // Which asset class the grid lists. Listed equity and unlisted companies live in the SAME
   // ledger and both count toward this account's totals; this only narrows the list. Deliberately
   // not persisted (like showSold) — a filter silently restored on a later visit would show an
@@ -4894,24 +4951,54 @@ export default function Holdings({
                         &rarr; other sheet
                       </a>
                     )}
+                    {/* ONE Capital Gains button, two runs. It was two icon buttons side by side
+                        (the filed register, and the formula twin beside it); the owner asked for a
+                        single native-looking Sheets button that asks which. Neutral chrome, lifted
+                        verbatim from the Download button, so the brand mark is the only colour. */}
                     <button
-                      onClick={() => generateTrx(id)} disabled={anyBusy}
-                      aria-label="Generate Capital Gains" title="Generate the scrip-wise FY Capital Gains report (opening → purchases → sales → closing) + a 'Holding as on 31st March' snapshot tab"
-                      className="p-1.5 bg-violet-50 border border-violet-200 text-violet-700 hover:bg-violet-100 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                      type="button"
+                      data-cg-menu-trigger
+                      onClick={(e) => openCgMenu(id, e.currentTarget)} disabled={anyBusy}
+                      aria-haspopup="menu" aria-expanded={cgMenu?.pid === id}
+                      aria-label="Capital Gains" title="Capital Gains - choose app-based or formula-based"
+                      className="p-1.5 bg-slate-100 border border-slate-200 text-slate-700 hover:bg-slate-200 rounded-md transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1"
                     >
-                      <FileSpreadsheet className={`w-3.5 h-3.5 ${isGeneratingTrx && actionPid === id ? 'animate-pulse' : ''}`} />
+                      <SheetsLogo className={(isGeneratingTrx || isGeneratingFv) && actionPid === id ? 'animate-pulse' : ''} />
+                      <ChevronDown className={`w-3 h-3 transition-transform ${cgMenu?.pid === id ? 'rotate-180' : ''}`} />
                     </button>
-                    {/* The DERIVED VIEW. Indigo, not violet: the theme repaints both to brass, but
-                        side by side on the same row they must not read as two halves of one
-                        action — this one writes no filed tab. */}
-                    <button
-                      onClick={() => generateFormulaTabs(id)} disabled={anyBusy}
-                      aria-label="Generate the formula view"
-                      title="Write a derived view beside each Capital Gains tab — '<tab> (Formula)' — showing the arithmetic as clickable formulas. The filed tabs are never touched."
-                      className="p-1.5 bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 rounded-md transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      <Sigma className={`w-3.5 h-3.5 ${isGeneratingFv && actionPid === id ? 'animate-pulse' : ''}`} />
-                    </button>
+                    {cgMenu?.pid === id && createPortal(
+                      <div
+                        ref={cgMenuRef}
+                        role="menu"
+                        aria-label="Capital Gains"
+                        style={{ position: 'fixed', left: cgMenu.left, top: cgMenu.top, bottom: cgMenu.bottom, width: 272 }}
+                        className="z-[70] bg-white border border-slate-200 rounded-xl shadow-xl py-1"
+                      >
+                        <button
+                          type="button" role="menuitem"
+                          onClick={() => { setCgMenu(null); generateTrx(id); }}
+                          className="w-full flex items-start gap-2.5 px-3 py-2 text-left text-xs text-slate-700 hover:bg-indigo-50 transition-colors cursor-pointer"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                          <span className="flex flex-col">
+                            <span className="font-bold">App-based calc</span>
+                            <span className="text-[10px] text-slate-400">The Capital Gains tabs, as filed - computed by the app</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button" role="menuitem"
+                          onClick={() => { setCgMenu(null); generateFormulaTabs(id); }}
+                          className="w-full flex items-start gap-2.5 px-3 py-2 text-left text-xs text-slate-700 hover:bg-indigo-50 transition-colors cursor-pointer"
+                        >
+                          <Sigma className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                          <span className="flex flex-col">
+                            <span className="font-bold">Formula-based calc</span>
+                            <span className="text-[10px] text-slate-400">A "(Formula)" copy of each tab showing the working; filed tabs untouched</span>
+                          </span>
+                        </button>
+                      </div>,
+                      document.body,
+                    )}
                     <button
                       onClick={() => downloadHoldingCsv(id)} disabled={anyBusy}
                       aria-label="Download Holding tab as CSV" title="Download the current Holding tab as CSV"
